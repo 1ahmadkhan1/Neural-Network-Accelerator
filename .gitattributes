@@ -1,0 +1,2 @@
+# bash refuses CRLF scripts, and core.autocrlf would check them out that way on Windows
+*.sh text eol=lf
