@@ -1,0 +1,45 @@
+------------------------------------------------------------
+Timing Analyzer Summary
+------------------------------------------------------------
+
+Type  : Setup 'CLOCK_50'
+Slack : 8.313
+TNS   : 0.000
+
+Type  : Setup 'altera_reserved_tck'
+Slack : 12.705
+TNS   : 0.000
+
+Type  : Hold 'CLOCK_50'
+Slack : 0.243
+TNS   : 0.000
+
+Type  : Hold 'altera_reserved_tck'
+Slack : 0.311
+TNS   : 0.000
+
+Type  : Recovery 'CLOCK_50'
+Slack : 13.921
+TNS   : 0.000
+
+Type  : Recovery 'altera_reserved_tck'
+Slack : 15.124
+TNS   : 0.000
+
+Type  : Removal 'altera_reserved_tck'
+Slack : 0.720
+TNS   : 0.000
+
+Type  : Removal 'CLOCK_50'
+Slack : 1.058
+TNS   : 0.000
+
+Type  : Minimum Pulse Width 'CLOCK_50'
+Slack : 8.872
+TNS   : 0.000
+
+Type  : Minimum Pulse Width 'altera_reserved_tck'
+Slack : 15.557
+TNS   : 0.000
+
+------------------------------------------------------------
