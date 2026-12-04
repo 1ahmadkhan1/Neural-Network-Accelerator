@@ -24,6 +24,7 @@ A hardware/software neural-network inference project for the DE1-SoC board. The 
 - [Accelerator FSM](#accelerator-fsm)
 - [Weight and Bias Memory Initialization](#weight-and-bias-memory-initialization)
 - [Verification](#verification)
+- [Accelerator Refined](#accelerator-refined)
 - [Challenges](#challenges)
 
 ## Objectives
@@ -44,6 +45,8 @@ A hardware/software neural-network inference project for the DE1-SoC board. The 
 | [`weights_biases/`](./weights_biases) | FPGA memory initialization files for weights and biases |
 | [`testing/verify_inference.py`](./testing/verify_inference.py) | Fixed-point software reference for checking inference outputs |
 | [`testing/acc_fsm_tb.sv`](./testing/acc_fsm_tb.sv) | ModelSim FSM testbench for the accelerator |
+| [`testbenching/uvm/`](./testbenching/uvm) | UVM testbench with a golden-model scoreboard; runs against every accelerator version |
+| [`Accelerator_Refined/acc.sv`](./Accelerator_Refined/acc.sv) | The accelerator with the bugs the UVM bench found fixed, at the same speed |
 
 ## System Architecture
 
@@ -267,12 +270,33 @@ The project was checked at multiple levels:
 | MNIST test-set accuracy | Confirms the full fixed-point inference path reaches `95.27%` accuracy |
 | Nios II inference code | Confirms software can configure the accelerator one layer at a time |
 | ModelSim FSM testbench | Exercises the accelerator FSM, including ReLU, saturation, writeback, and `done` behavior |
+| UVM testbench | Checks every memory read address and output write against a golden Q8.8 model, across 12 tests: random layers, ReLU, saturation, edge sizes, reset mid-job, random `waitrequest` back-pressure, and the real network's exact cycle count |
 
+The UVM bench is in [`testbenching/uvm`](./testbenching/uvm) and runs with `./regress.sh <legacy | refined>`. Its [README](./testbenching/uvm/README.md) has every test and every bug it found.
+
+## Accelerator Refined
+
+The UVM bench found four bugs in the original accelerator. The first (a duplicate read when `waitrequest` rises while waiting for data) was fixed in `accelerator.sv`. The other three needed new registers, so they are fixed in a separate version, [`Accelerator_Refined/acc.sv`](./Accelerator_Refined/acc.sv), that keeps the same datapath and FSM:
+
+| Bug | Original behaviour | Refined |
+| --- | --- | --- |
+| Rounding overflow | Truncates to 32 bits before saturating, so 784 large products saturate to the wrong rail | 48-bit path, saturates correctly |
+| Single-shot layers | Writes each output over its own bias, so running a layer twice gives a different answer | `output_base` register (reg 7) |
+| Live configuration | Reads its registers during the job, so a CPU write mid-job changes the job | Configuration latched at `start` |
+
+It also reads back every register, reports `{busy, done}`, counts its own cycles, and steps its address pointers by 2 instead of multiplying for every weight address.
+
+| | Original | Refined |
+| --- | --- | --- |
+| UVM tests passing | 9 / 12 | **12 / 12** |
+| Cycles per inference (ideal memory) | 78,102 | 78,102 |
+
+Same speed, so the fixes are free. It has the same ports as `System_Accelerated/acc.sv`; so far it has only been simulated.
 
 ## Challenges
 
 - **Choosing the fixed-point format:** The first Q2.14 representation did not provide enough range for hidden-layer activations, so many values clipped and accuracy dropped to around 45%. Moving to Q8.8 gave the model enough dynamic range while still keeping 16-bit storage.
 - **Memory file format mismatch:** The generated `.hex` files were initially byte-addressed Intel HEX files, but the Quartus memories were configured as 16-bit word-addressed memories. Switching to the correct `.mif` layout fixed corrupted memory contents.
 - **Software/hardware debugging:** Python verification and Nios II inference originally produced different logits for the same image. That forced the debugging to include both the neural-network math and the way fixed-point data was loaded into FPGA memory.
-- **Bias memory reuse:** The accelerator writes each layer output back into that layer's bias memory. This saves extra memory blocks, but it also means repeated inference needs the memories to be reloaded or carefully managed.
+- **Bias memory reuse:** The accelerator writes each layer output back into that layer's bias memory. This saves extra memory blocks, but it also means repeated inference needs the memories to be reloaded or carefully managed. The refined accelerator adds an `output_base` register so the outputs can go to their own buffer.
 - **Sequential MAC design:** The accelerator uses one multiply-accumulate datapath and iterates through the inputs. This keeps the hardware simple and reusable across layers, but it leaves room for future speedups through parallel MAC lanes or deeper pipelining.
