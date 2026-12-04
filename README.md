@@ -25,6 +25,7 @@ A hardware/software neural-network inference project for the DE1-SoC board. The 
 - [Weight and Bias Memory Initialization](#weight-and-bias-memory-initialization)
 - [Verification](#verification)
 - [Accelerator Refined](#accelerator-refined)
+- [Concurrent System](#concurrent-system)
 - [Challenges](#challenges)
 
 ## Objectives
@@ -47,6 +48,7 @@ A hardware/software neural-network inference project for the DE1-SoC board. The 
 | [`testing/acc_fsm_tb.sv`](./testing/acc_fsm_tb.sv) | ModelSim FSM testbench for the accelerator |
 | [`testbenching/uvm/`](./testbenching/uvm) | UVM testbench with a golden-model scoreboard; runs against every accelerator version |
 | [`Accelerator_Refined/acc.sv`](./Accelerator_Refined/acc.sv) | The accelerator with the bugs the UVM bench found fixed, at the same speed |
+| [`System_Accelerated_Concurrent/`](./System_Accelerated_Concurrent) | The 16-lane accelerator and its Quartus / Platform Designer system |
 
 ## System Architecture
 
@@ -272,7 +274,7 @@ The project was checked at multiple levels:
 | ModelSim FSM testbench | Exercises the accelerator FSM, including ReLU, saturation, writeback, and `done` behavior |
 | UVM testbench | Checks every memory read address and output write against a golden Q8.8 model, across 12 tests: random layers, ReLU, saturation, edge sizes, reset mid-job, random `waitrequest` back-pressure, and the real network's exact cycle count |
 
-The UVM bench is in [`testbenching/uvm`](./testbenching/uvm) and runs with `./regress.sh <legacy | refined>`. Its [README](./testbenching/uvm/README.md) has every test and every bug it found.
+The UVM bench is in [`testbenching/uvm`](./testbenching/uvm) and runs with `./regress.sh <legacy | refined | concurrent>`. Its [README](./testbenching/uvm/README.md) has every test and every bug it found.
 
 ## Accelerator Refined
 
@@ -293,10 +295,32 @@ It also reads back every register, reports `{busy, done}`, counts its own cycles
 
 Same speed, so the fixes are free. It has the same ports as `System_Accelerated/acc.sv`; so far it has only been simulated.
 
+## Concurrent System
+
+The refined accelerator still does one multiply-accumulate at a time and waits for every read, about 6 cycles per MAC. [`System_Accelerated_Concurrent`](./System_Accelerated_Concurrent) replaces it with a 16-lane version that computes 16 neurons at once:
+
+- a **256-bit weight master** reads one word per input that holds that input's weight for all 16 neurons, so the weights are stored transposed and lane-packed ([`convert_data_q88_lanes.py`](./training/convert_data_q88_lanes.py) generates and cross-checks them)
+- a **16-bit data master** streams the biases and inputs in and the activations out
+- both masters keep up to 16 reads in flight and pair their responses through FIFOs, so a MAC step fires every cycle both operands have arrived, whatever the memory latency
+
+It keeps the refined register interface, so outputs go to their own buffer and the network can be run any number of times.
+
+| | Original | Concurrent |
+| --- | --- | --- |
+| Cycles per inference (UVM, ideal memory) | 78,102 | **936** (83x fewer) |
+| Time per inference at 50 MHz | 1.56 ms | **18.7 us** |
+| Fmax on CLOCK_50 | 85.57 MHz | 74.63 MHz |
+| ALMs / DSP blocks / M10Ks | 2,170 / 4 / 108 | 4,134 / 16 / 122 |
+| UVM tests passing | 9 / 12 | 12 / 12 |
+
+16x the MAC lanes for 1.9x the logic. With 4 cycles of memory latency the original doubles to 155,988 cycles while the concurrent design only goes to 945. Both designs were compiled with Quartus Prime Lite 18.1 and the same timing constraints; the full table and the critical path are in its [README](./System_Accelerated_Concurrent/README.md).
+
+Status: verified in simulation and compiled with timing met at 50 MHz. It has not been run on the board yet; the BSP has to be regenerated from that folder's `basics.sopcinfo` first, and the driver prints the measured cycle counts when it runs.
+
 ## Challenges
 
 - **Choosing the fixed-point format:** The first Q2.14 representation did not provide enough range for hidden-layer activations, so many values clipped and accuracy dropped to around 45%. Moving to Q8.8 gave the model enough dynamic range while still keeping 16-bit storage.
 - **Memory file format mismatch:** The generated `.hex` files were initially byte-addressed Intel HEX files, but the Quartus memories were configured as 16-bit word-addressed memories. Switching to the correct `.mif` layout fixed corrupted memory contents.
 - **Software/hardware debugging:** Python verification and Nios II inference originally produced different logits for the same image. That forced the debugging to include both the neural-network math and the way fixed-point data was loaded into FPGA memory.
 - **Bias memory reuse:** The accelerator writes each layer output back into that layer's bias memory. This saves extra memory blocks, but it also means repeated inference needs the memories to be reloaded or carefully managed. The refined accelerator adds an `output_base` register so the outputs can go to their own buffer.
-- **Sequential MAC design:** The accelerator uses one multiply-accumulate datapath and iterates through the inputs. This keeps the hardware simple and reusable across layers, but it leaves room for future speedups through parallel MAC lanes or deeper pipelining.
+- **Sequential MAC design:** The accelerator uses one multiply-accumulate datapath and iterates through the inputs. This keeps the hardware simple and reusable across layers, but it leaves room for future speedups through parallel MAC lanes or deeper pipelining. The concurrent system does both: 16 MAC lanes and pipelined reads.
